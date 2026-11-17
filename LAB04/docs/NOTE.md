@@ -113,3 +113,30 @@ This connects two previously separate labs: [Lab 03](../../LAB03/docs/NOTE.md)'s
 - This only works because Lab 03 has already been applied — the data source does a live lookup against Azure, not against Lab 03's state file. If the workspace doesn't exist yet (or its name/resource group ever changes), `terraform plan` on this lab fails with a "not found" error. There's no Terraform-level dependency tracking across separate configs like this — the ordering is a manual, undocumented assumption.
 - The workspace name/resource group are hardcoded strings rather than variables. That's fine for a lab, but in a real setup I'd want these as variables (or looked up via `terraform_remote_state`/a data source keyed off tags) so a naming change in Lab 03 doesn't silently break Lab 04.
 - Reusing `random_string.keyvault_suffix` in the diagnostic setting's name is just a style choice for uniqueness within this config — diagnostic setting names only need to be unique per target resource, not globally, so this wasn't strictly necessary the way it was for the Key Vault's own name.
+
+## Update — Switching `enabled_log` from `category` to `category_group`
+
+```hcl
+  enabled_log {
+    category_group = "audit"
+  }
+
+  enabled_log {
+    category_group = "allLogs"
+  }
+```
+
+### What I Learned
+
+`azurerm_monitor_diagnostic_setting`'s `enabled_log` block can select logs two different ways: by an explicit `category` (a single named log type, like `"AuditEvent"`) or by a `category_group` (a predefined bundle of categories that Azure defines per resource type). They're mutually exclusive per block — pick one or the other, not both in the same block.
+
+### Key Concepts
+
+- `category_group = "audit"` is Key Vault's audit-log bundle — functionally the same logs `category = "AuditEvent"` was already capturing, just referenced through the group name instead of the specific category.
+- `category_group = "allLogs"` is a catch-all group that includes *every* log category the resource type supports (for Key Vault, that's audit logs and anything else Azure adds in the future) without having to name them individually.
+- Category groups are useful because they're forward-compatible: if Azure adds a new log category to Key Vault later, a resource subscribed to `allLogs` picks it up automatically, whereas a config pinned to an explicit `category` list would not.
+
+### Important Notes
+
+- Having both an `"audit"` group block and an `"allLogs"` group block here is redundant — `allLogs` already includes everything `audit` covers for Key Vault. In practice only one `enabled_log` block (the `allLogs` one) is needed; keeping both doesn't break anything, but it doesn't send anything extra to Log Analytics either.
+- Not every resource type supports category groups — this is an Azure Monitor feature that varies per resource provider. When in doubt, `az monitor diagnostic-settings categories list --resource <id>` shows what's actually available for a given resource.
