@@ -68,6 +68,56 @@ cidrsubnet("10.39.0.0/22", 2, 2) # -> 10.39.2.0/24
 cidrsubnet("10.39.0.0/22", 2, 3) # -> 10.39.3.0/24
 ```
 
+## Restricting SSH with a `http` Data Source and an NSG
+
+Added an `azurerm_network_security_group` with one inbound rule that allows SSH (port 22) only from *my* current public IP, then associated it with the `alpha` subnet.
+
+```hcl
+data "http" "my_ip" {
+  url = "https://ifconfig.me/ip"
+}
+
+resource "azurerm_network_security_group" "remote_access" {
+  name                = "nsg-${var.application_name}-${var.environment_name}-remote-access"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+
+  security_rule {
+    name                       = "ssh"
+    priority                   = 100
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "22"
+    source_address_prefix      = chomp(data.http.my_ip.body)
+    destination_address_prefix = "*"
+  }
+}
+
+resource "azurerm_subnet_network_security_group_association" "alpha_remote_access" {
+  subnet_id                 = azurerm_subnet.alpha.id
+  network_security_group_id = azurerm_network_security_group.remote_access.id
+}
+```
+
+### What I Learned
+
+The `http` provider's `data "http"` block lets Terraform call out to a plain HTTP endpoint at plan/apply time and use the response inside my config — here, hitting `ifconfig.me/ip` to discover my own public IP so the NSG rule can be scoped to just me instead of `0.0.0.0/0`.
+
+### Key Concepts
+
+- `data "http" "my_ip"` sends a GET to `url` and exposes the response body as `data.http.my_ip.body` (a string) — this is a *data source* for an arbitrary external HTTP call, not an Azure resource.
+- `chomp()` strips the trailing newline that `ifconfig.me` returns, since `source_address_prefix` expects a clean IP string.
+- An NSG (`azurerm_network_security_group`) is a separate Azure resource, not a property of the VNet or subnet. `security_rule` blocks nested inside it define the actual allow/deny rules (here: Inbound, TCP, port 22, from my IP only).
+- The NSG only takes effect on a subnet once explicitly linked via `azurerm_subnet_network_security_group_association` — creating the NSG alone does nothing until it's associated.
+
+### Important Notes
+
+- `data.http.my_ip.body` is only re-read on `terraform plan`/`apply` — if my public IP changes between applies, the NSG rule becomes stale until the next apply re-evaluates the data source.
+- Scoping `source_address_prefix` to a single IP (vs. `*`/`0.0.0.0/0`) is a basic least-privilege practice for any inbound management rule like SSH/RDP.
+- Noticed `versions.tf`'s `required_providers` block doesn't list the `http` provider even though `main.tf` uses it — Terraform still resolves it (and it shows up in `.terraform.lock.hcl`), but leaving it undeclared means no explicit version constraint is pinned for it, unlike `azurerm` and `random`. Worth adding an entry for `http` there for consistency.
+
 ## Remote backend and the `.debug-dev.sh` script
 
 Same setup as [Lab 03](../../LAB03/docs/NOTE.md)/[Lab 04](../../LAB04/docs/NOTE.md): `versions.tf` declares an empty `backend "azurerm" {}`, and `.debug-dev.sh` fills it in at `terraform init` time with `-backend-config` flags, then runs Terraform and tears down the local `.terraform` cache. `application_name` and `environment_name` are supplied by the script (`TF_VAR_application_name`, `TF_VAR_environment_name`) rather than `.tfvars`, which is why `env/dev.tfvars` is empty here — only `primary_location` and `base_address_space` come from the committed `terraform.tfvars`.
